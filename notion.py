@@ -18,6 +18,7 @@ NOTION_FEEDS_DATABASE_ID = os.getenv("NOTION_FEEDS_DATABASE_ID")
 NOTION_API_VERSION = "2022-06-28"
 NOTION_BASE_URL = "https://api.notion.com/v1"
 _MAX_BLOCKS_PER_REQUEST = 100
+_MAX_TITLE_LENGTH = 2000
 _REQUEST_TIMEOUT = 30
 _ARCHIVE_AFTER_DAYS = 30
 _SAFE_REQUEST_RETRIES = 2
@@ -199,9 +200,10 @@ def add_feed_item_to_notion(notion_item: dict) -> bool:
     Creation timeout follows a confirm-before-retry strategy:
     query Reader by Link/Title first to avoid duplicate pages.
     """
-    title = notion_item.get("title", "")
+    title = notion_item.get("title", "")[:_MAX_TITLE_LENGTH]
     link = notion_item.get("link", "")
     content: list[dict] = notion_item.get("content", [])
+    tags: list[str] = notion_item.get("tags", [])
 
     first_chunk = content[:_MAX_BLOCKS_PER_REQUEST]
     remaining_chunks = [
@@ -209,12 +211,19 @@ def add_feed_item_to_notion(notion_item: dict) -> bool:
         for i in range(_MAX_BLOCKS_PER_REQUEST, len(content), _MAX_BLOCKS_PER_REQUEST)
     ]
 
+    properties: dict = {
+        "Title": {"title": [{"text": {"content": title}}]},
+        "Link": {"url": link or None},
+    }
+    valid_tags = [tag for tag in tags if tag]
+    if valid_tags:
+        properties["Tags"] = {
+            "multi_select": [{"name": tag} for tag in valid_tags],
+        }
+
     payload = {
         "parent": {"database_id": NOTION_READER_DATABASE_ID},
-        "properties": {
-            "Title": {"title": [{"text": {"content": title}}]},
-            "Link": {"url": link},
-        },
+        "properties": properties,
         "children": first_chunk,
     }
 
@@ -282,7 +291,9 @@ def add_feed_item_to_notion(notion_item: dict) -> bool:
                 operation_name=f"append blocks to notion page {page_id}",
             )
         except requests.exceptions.RequestException as err:
-            logger.error("Error appending blocks to page %s: %s", page_id, err)
+            logger.error(
+                "Error appending blocks to page %s: %s", page_id, describe_http_error(err)
+            )
             return False
 
     return True
